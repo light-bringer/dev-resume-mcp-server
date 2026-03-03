@@ -2,128 +2,140 @@ package prompts_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/light-bringer/resume.dev/data"
 	"github.com/light-bringer/dev-resume-mcp-server/internal/prompts"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/suite"
 )
 
-func setup(t *testing.T) *mcp.ClientSession {
-	t.Helper()
-	resume := data.GetResumeData()
-	h := &prompts.Handler{Resume: resume}
-	s := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
-	h.Register(s)
-
-	ct, st := mcp.NewInMemoryTransports()
-	if _, err := s.Connect(context.Background(), st, nil); err != nil {
-		t.Fatalf("server connect: %v", err)
-	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client"}, nil)
-	cs, err := client.Connect(context.Background(), ct, nil)
-	if err != nil {
-		t.Fatalf("client connect: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	return cs
+type PromptsSuite struct {
+	suite.Suite
+	cs *mcp.ClientSession
 }
 
-func getPrompt(t *testing.T, cs *mcp.ClientSession, name string, args map[string]string) *mcp.GetPromptResult {
-	t.Helper()
-	result, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+func (s *PromptsSuite) SetupSuite() {
+	resume := data.GetResumeData()
+	h := &prompts.Handler{Resume: resume}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
+	h.Register(srv)
+
+	ct, st := mcp.NewInMemoryTransports()
+	_, err := srv.Connect(context.Background(), st, nil)
+	s.Require().NoError(err, "server connect")
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client"}, nil)
+	s.cs, err = client.Connect(context.Background(), ct, nil)
+	s.Require().NoError(err, "client connect")
+}
+
+func (s *PromptsSuite) TearDownSuite() {
+	if s.cs != nil {
+		_ = s.cs.Close()
+	}
+}
+
+func (s *PromptsSuite) getPrompt(name string, args map[string]string) *mcp.GetPromptResult {
+	result, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
 		Name:      name,
 		Arguments: args,
 	})
-	if err != nil {
-		t.Fatalf("GetPrompt(%s): %v", name, err)
-	}
+	s.Require().NoError(err, "GetPrompt(%s)", name)
 	return result
 }
 
-func TestCoverLetter(t *testing.T) {
-	cs := setup(t)
-	result := getPrompt(t, cs, "cover_letter", map[string]string{
+func (s *PromptsSuite) promptText(result *mcp.GetPromptResult) string {
+	s.Require().NotEmpty(result.Messages)
+	tc, ok := result.Messages[0].Content.(*mcp.TextContent)
+	s.Require().True(ok)
+	return tc.Text
+}
+
+// --- cover_letter ---
+
+func (s *PromptsSuite) TestCoverLetter_ContainsCompanyAndResume() {
+	result := s.getPrompt("cover_letter", map[string]string{
 		"job_description": "Senior Go engineer role focused on distributed systems",
 		"company_name":    "Stripe",
 	})
-	if len(result.Messages) == 0 {
-		t.Fatal("expected prompt messages")
-	}
-	text := result.Messages[0].Content.(*mcp.TextContent).Text
-	if !strings.Contains(text, "Stripe") {
-		t.Error("expected company name in prompt")
-	}
-	if !strings.Contains(text, "resume") {
-		t.Error("expected resume reference in prompt")
-	}
+	text := s.promptText(result)
+	s.Contains(text, "Stripe")
+	s.Contains(text, "resume")
 }
 
-func TestCoverLetter_MissingArgs(t *testing.T) {
-	cs := setup(t)
-	_, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+func (s *PromptsSuite) TestCoverLetter_MissingArgs() {
+	_, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
 		Name:      "cover_letter",
 		Arguments: map[string]string{},
 	})
-	if err == nil {
-		t.Error("expected error for missing required args")
-	}
+	s.Error(err)
 }
 
-func TestTailorResume(t *testing.T) {
-	cs := setup(t)
-	result := getPrompt(t, cs, "tailor_resume", map[string]string{
+// --- tailor_resume ---
+
+func (s *PromptsSuite) TestTailorResume_ContainsResumeData() {
+	result := s.getPrompt("tailor_resume", map[string]string{
 		"job_description": "Staff engineer specializing in Go and Kafka-based event streaming",
 	})
-	if len(result.Messages) == 0 {
-		t.Fatal("expected prompt messages")
-	}
-	text := result.Messages[0].Content.(*mcp.TextContent).Text
-	if !strings.Contains(text, "resume") {
-		t.Error("expected resume data in prompt")
-	}
+	text := s.promptText(result)
+	s.Contains(text, "resume")
 }
 
-func TestSummarizeForRole(t *testing.T) {
-	cs := setup(t)
-	result := getPrompt(t, cs, "summarize_for_role", map[string]string{
+func (s *PromptsSuite) TestTailorResume_MissingJobDescription() {
+	_, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "tailor_resume",
+		Arguments: map[string]string{},
+	})
+	s.Error(err)
+}
+
+// --- summarize_for_role ---
+
+func (s *PromptsSuite) TestSummarizeForRole_ContainsRole() {
+	result := s.getPrompt("summarize_for_role", map[string]string{
 		"role": "Principal Backend Engineer",
 	})
-	if len(result.Messages) == 0 {
-		t.Fatal("expected prompt messages")
-	}
-	text := result.Messages[0].Content.(*mcp.TextContent).Text
-	if !strings.Contains(text, "Principal Backend Engineer") {
-		t.Error("expected role in prompt")
-	}
+	text := s.promptText(result)
+	s.Contains(text, "Principal Backend Engineer")
 }
 
-func TestInterviewPrep(t *testing.T) {
-	cs := setup(t)
-	result := getPrompt(t, cs, "interview_prep", map[string]string{
+func (s *PromptsSuite) TestSummarizeForRole_MissingRole() {
+	_, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "summarize_for_role",
+		Arguments: map[string]string{},
+	})
+	s.Error(err)
+}
+
+// --- interview_prep ---
+
+func (s *PromptsSuite) TestInterviewPrep_ContainsCompanyAndRole() {
+	result := s.getPrompt("interview_prep", map[string]string{
 		"company": "Google",
 		"role":    "Staff Software Engineer",
 	})
-	if len(result.Messages) == 0 {
-		t.Fatal("expected prompt messages")
-	}
-	text := result.Messages[0].Content.(*mcp.TextContent).Text
-	if !strings.Contains(text, "Google") {
-		t.Error("expected company in prompt")
-	}
-	if !strings.Contains(text, "Staff Software Engineer") {
-		t.Error("expected role in prompt")
-	}
+	text := s.promptText(result)
+	s.Contains(text, "Google")
+	s.Contains(text, "Staff Software Engineer")
 }
 
-func TestInterviewPrep_MissingArgs(t *testing.T) {
-	cs := setup(t)
-	_, err := cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+func (s *PromptsSuite) TestInterviewPrep_MissingRole() {
+	_, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
 		Name:      "interview_prep",
 		Arguments: map[string]string{"company": "Google"},
 	})
-	if err == nil {
-		t.Error("expected error for missing role")
-	}
+	s.Error(err)
+}
+
+func (s *PromptsSuite) TestInterviewPrep_MissingCompany() {
+	_, err := s.cs.GetPrompt(context.Background(), &mcp.GetPromptParams{
+		Name:      "interview_prep",
+		Arguments: map[string]string{"role": "Engineer"},
+	})
+	s.Error(err)
+}
+
+func TestPromptsSuite(t *testing.T) {
+	suite.Run(t, new(PromptsSuite))
 }

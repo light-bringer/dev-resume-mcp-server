@@ -9,124 +9,120 @@ import (
 	"github.com/light-bringer/resume.dev/models"
 	"github.com/light-bringer/dev-resume-mcp-server/internal/resources"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/suite"
 )
 
-func setup(t *testing.T) *mcp.ClientSession {
-	t.Helper()
-	resume := data.GetResumeData()
-	h := &resources.Handler{Resume: resume}
-	s := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
-	h.Register(s)
-
-	ct, st := mcp.NewInMemoryTransports()
-	if _, err := s.Connect(context.Background(), st, nil); err != nil {
-		t.Fatalf("server connect: %v", err)
-	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client"}, nil)
-	cs, err := client.Connect(context.Background(), ct, nil)
-	if err != nil {
-		t.Fatalf("client connect: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	return cs
+type ResourcesSuite struct {
+	suite.Suite
+	cs *mcp.ClientSession
 }
 
-func readResource(t *testing.T, cs *mcp.ClientSession, uri string) string {
-	t.Helper()
-	result, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: uri})
-	if err != nil {
-		t.Fatalf("ReadResource(%s): %v", uri, err)
+func (s *ResourcesSuite) SetupSuite() {
+	resume := data.GetResumeData()
+	h := &resources.Handler{Resume: resume}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
+	h.Register(srv)
+
+	ct, st := mcp.NewInMemoryTransports()
+	_, err := srv.Connect(context.Background(), st, nil)
+	s.Require().NoError(err, "server connect")
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client"}, nil)
+	s.cs, err = client.Connect(context.Background(), ct, nil)
+	s.Require().NoError(err, "client connect")
+}
+
+func (s *ResourcesSuite) TearDownSuite() {
+	if s.cs != nil {
+		_ = s.cs.Close()
 	}
-	if len(result.Contents) == 0 {
-		t.Fatalf("expected resource contents for %s", uri)
-	}
+}
+
+func (s *ResourcesSuite) readResource(uri string) string {
+	result, err := s.cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: uri})
+	s.Require().NoError(err, "ReadResource(%s)", uri)
+	s.Require().NotEmpty(result.Contents)
 	return result.Contents[0].Text
 }
 
-func TestFullResume(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://full")
+func (s *ResourcesSuite) unmarshal(text string, v any) {
+	s.Require().NoError(json.Unmarshal([]byte(text), v))
+}
+
+// --- resume://full ---
+
+func (s *ResourcesSuite) TestFullResume() {
+	text := s.readResource("resume://full")
 	var resume models.Resume
-	if err := json.Unmarshal([]byte(text), &resume); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resume.PersonalInfo.Name == "" {
-		t.Error("expected non-empty name")
-	}
+	s.unmarshal(text, &resume)
+	s.NotEmpty(resume.PersonalInfo.Name)
+	s.NotEmpty(resume.Experience)
+	s.NotEmpty(resume.TechnicalSkills.Languages)
 }
 
-func TestSection_Experience(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/experience")
+// --- resume://sections/{section} ---
+
+func (s *ResourcesSuite) TestSection_Experience() {
+	text := s.readResource("resume://sections/experience")
 	var exp []models.Experience
-	if err := json.Unmarshal([]byte(text), &exp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(exp) == 0 {
-		t.Error("expected experience entries")
-	}
+	s.unmarshal(text, &exp)
+	s.NotEmpty(exp)
 }
 
-func TestSection_Skills(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/skills")
+func (s *ResourcesSuite) TestSection_Skills() {
+	text := s.readResource("resume://sections/skills")
 	var skills models.TechnicalSkills
-	if err := json.Unmarshal([]byte(text), &skills); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(skills.Languages) == 0 {
-		t.Error("expected languages")
-	}
+	s.unmarshal(text, &skills)
+	s.NotEmpty(skills.Languages)
 }
 
-func TestSection_Education(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/education")
+func (s *ResourcesSuite) TestSection_Education() {
+	text := s.readResource("resume://sections/education")
 	var edu []models.Education
-	if err := json.Unmarshal([]byte(text), &edu); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(edu) == 0 {
-		t.Error("expected education entries")
-	}
+	s.unmarshal(text, &edu)
+	s.NotEmpty(edu)
 }
 
-func TestSection_Projects(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/projects")
+func (s *ResourcesSuite) TestSection_Projects() {
+	text := s.readResource("resume://sections/projects")
 	var projects []models.Project
-	if err := json.Unmarshal([]byte(text), &projects); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(projects) == 0 {
-		t.Error("expected projects")
-	}
+	s.unmarshal(text, &projects)
+	s.NotEmpty(projects)
 }
 
-func TestSection_Summary(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/summary")
-	if text == `""` || text == "" {
-		t.Error("expected non-empty summary")
-	}
+func (s *ResourcesSuite) TestSection_Summary() {
+	text := s.readResource("resume://sections/summary")
+	s.NotEmpty(text)
+	s.NotEqual(`""`, text)
 }
 
-func TestSection_Contact(t *testing.T) {
-	cs := setup(t)
-	text := readResource(t, cs, "resume://sections/contact")
+func (s *ResourcesSuite) TestSection_Contact() {
+	text := s.readResource("resume://sections/contact")
 	var pi models.PersonalInfo
-	if err := json.Unmarshal([]byte(text), &pi); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if pi.Name == "" {
-		t.Error("expected non-empty name")
-	}
+	s.unmarshal(text, &pi)
+	s.NotEmpty(pi.Name)
+	s.NotEmpty(pi.Emails)
 }
 
-func TestSection_Invalid(t *testing.T) {
-	cs := setup(t)
-	_, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "resume://sections/nonexistent"})
-	if err == nil {
-		t.Error("expected error for invalid section")
-	}
+func (s *ResourcesSuite) TestSection_OpenSource() {
+	text := s.readResource("resume://sections/opensource")
+	var os []models.OpenSource
+	s.unmarshal(text, &os)
+	s.NotEmpty(os)
+}
+
+func (s *ResourcesSuite) TestSection_Interests() {
+	text := s.readResource("resume://sections/interests")
+	var interests []string
+	s.unmarshal(text, &interests)
+	s.NotEmpty(interests)
+}
+
+func (s *ResourcesSuite) TestSection_InvalidReturnsError() {
+	_, err := s.cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "resume://sections/nonexistent"})
+	s.Error(err)
+}
+
+func TestResourcesSuite(t *testing.T) {
+	suite.Run(t, new(ResourcesSuite))
 }
